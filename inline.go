@@ -181,9 +181,13 @@ func maybeLineBreak(p *Markdown, data []byte, offset int) (int, *Node) {
 		offset++
 	}
 
-	if offset < len(data) && data[offset] == '\n' {
+	if offset < len(data) && (data[offset] == '\n' || (data[offset] == '\r' && offset+1 < len(data) && data[offset+1] == '\n')) {
+		eolLen := 1
+		if data[offset] == '\r' {
+			eolLen = 2
+		}
 		if offset-origOffset >= 2 {
-			return offset - origOffset + 1, NewNode(Hardbreak)
+			return offset - origOffset + eolLen, NewNode(Hardbreak)
 		}
 		return offset - origOffset, nil
 	}
@@ -319,13 +323,25 @@ func link(p *Markdown, data []byte, offset int) (int, *Node) {
 		linkB := i
 
 		// look for link end: ' " )
+		parenLevel := 0
 	findlinkend:
 		for i < len(data) {
 			switch {
 			case data[i] == '\\':
 				i += 2
 
-			case data[i] == ')' || data[i] == '\'' || data[i] == '"':
+			case data[i] == '(':
+				parenLevel++
+				i++
+
+			case data[i] == ')':
+				if parenLevel == 0 {
+					break findlinkend
+				}
+				parenLevel--
+				i++
+
+			case data[i] == '\'' || data[i] == '"':
 				break findlinkend
 
 			default:
@@ -344,14 +360,23 @@ func link(p *Markdown, data []byte, offset int) (int, *Node) {
 			i++
 			titleB = i
 
+			titleParenLevel := 0
 		findtitleend:
 			for i < len(data) {
 				switch {
 				case data[i] == '\\':
 					i += 2
 
+				case data[i] == '(':
+					titleParenLevel++
+					i++
+
 				case data[i] == ')':
-					break findtitleend
+					if titleParenLevel == 0 {
+						break findtitleend
+					}
+					titleParenLevel--
+					i++
 
 				default:
 					i++
@@ -381,10 +406,10 @@ func link(p *Markdown, data []byte, offset int) (int, *Node) {
 		}
 
 		// remove optional angle brackets around the link
-		if data[linkB] == '<' {
+		if linkB < linkE && data[linkB] == '<' {
 			linkB++
 		}
-		if data[linkE-1] == '>' {
+		if linkE > linkB && data[linkE-1] == '>' {
 			linkE--
 		}
 
@@ -504,6 +529,7 @@ func link(p *Markdown, data []byte, offset int) (int, *Node) {
 			}
 
 			p.notes = append(p.notes, ref)
+			p.notesRecord[ref] = struct{}{}
 
 			link = ref.link
 			title = ref.title
@@ -515,9 +541,14 @@ func link(p *Markdown, data []byte, offset int) (int, *Node) {
 			}
 
 			if t == linkDeferredFootnote {
-				lr.noteID = len(p.notes) + 1
-				lr.footnote = footnoteNode
-				p.notes = append(p.notes, lr)
+				if !p.isFootnote(lr) {
+					lr.noteID = len(p.notes) + 1
+					lr.footnote = footnoteNode
+					p.notes = append(p.notes, lr)
+					p.notesRecord[lr] = struct{}{}
+				} else {
+					footnoteNode = lr.footnote
+				}
 			}
 
 			// keep link and title from reference
@@ -997,11 +1028,11 @@ func tagLength(data []byte) (autolink autolinkType, end int) {
 		// one of the forbidden chars has been found
 		autolink = notAutolink
 	}
-	i += bytes.IndexByte(data[i:], '>')
-	if i < 0 {
-		return autolink, 0
+	idx := bytes.IndexByte(data[i:], '>')
+	if idx < 0 {
+		return notAutolink, 0
 	}
-	return autolink, i + 1
+	return autolink, i + idx + 1
 }
 
 // look for the address part of a mail autolink and '>'

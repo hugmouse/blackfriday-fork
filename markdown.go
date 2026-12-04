@@ -133,6 +133,8 @@ var blockTags = map[string]struct{}{
 	"progress":   {},
 	"section":    {},
 	"video":      {},
+	"details":    {},
+	"summary":    {},
 }
 
 // Renderer is the rendering interface. This is mostly of interest if you are
@@ -183,7 +185,8 @@ type Markdown struct {
 	// Footnotes need to be ordered as well as available to quickly check for
 	// presence. If a ref is also a footnote, it's stored both in refs and here
 	// in notes. Slice is nil if footnotes not enabled.
-	notes []*reference
+	notes       []*reference
+	notesRecord map[*reference]struct{}
 
 	doc                  *Node
 	tip                  *Node // = doc
@@ -210,6 +213,11 @@ func (p *Markdown) getRef(refid string) (ref *reference, found bool) {
 	// refs are case insensitive
 	ref, found = p.refs[strings.ToLower(refid)]
 	return ref, found
+}
+
+func (p *Markdown) isFootnote(ref *reference) bool {
+	_, ok := p.notesRecord[ref]
+	return ok
 }
 
 func (p *Markdown) finalize(block *Node) {
@@ -307,6 +315,7 @@ func New(opts ...Option) *Markdown {
 	}
 	if p.extensions&Footnotes != 0 {
 		p.notes = make([]*reference, 0)
+		p.notesRecord = make(map[*reference]struct{})
 	}
 	return &p
 }
@@ -440,6 +449,13 @@ func (p *Markdown) parseRefsToAST() {
 		if ref.hasBlock {
 			flags |= ListItemContainsBlock
 			p.block(ref.title)
+			block.Walk(func(node *Node, entering bool) WalkStatus {
+				if node.Type == Paragraph || node.Type == Heading {
+					p.inline(node, node.content)
+					node.content = nil
+				}
+				return GoToNext
+			})
 		} else {
 			p.inline(block, ref.title)
 		}
@@ -648,17 +664,25 @@ func isReference(p *Markdown, data []byte, tabSize int) int {
 
 func scanLinkRef(p *Markdown, data []byte, i int) (linkOffset, linkEnd, titleOffset, titleEnd, lineEnd int) {
 	// link: whitespace-free sequence, optionally between angle brackets
-	if data[i] == '<' {
+	hasAngle := false
+	if i < len(data) && data[i] == '<' {
 		i++
+		hasAngle = true
 	}
 	linkOffset = i
 	for i < len(data) && data[i] != ' ' && data[i] != '\t' && data[i] != '\n' && data[i] != '\r' {
 		i++
 	}
 	linkEnd = i
-	if data[linkOffset] == '<' && data[linkEnd-1] == '>' {
-		linkOffset++
-		linkEnd--
+	if hasAngle {
+		if linkOffset < linkEnd && data[linkEnd-1] == '>' {
+			linkEnd--
+		} else {
+			return 0, 0, 0, 0, 0
+		}
+	}
+	if linkOffset == linkEnd {
+		return 0, 0, 0, 0, 0
 	}
 
 	// optional spacer: (space | tab)* (newline | '\'' | '"' | '(' )

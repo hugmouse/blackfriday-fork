@@ -375,6 +375,10 @@ func (r *SPRenderer) smartLeftAngle(out *bytes.Buffer, previousChar byte, text [
 	for i < len(text) && text[i] != '>' {
 		i++
 	}
+	if i >= len(text) {
+		out.Write(text)
+		return len(text) - 1
+	}
 
 	out.Write(text[:i+1])
 	return i

@@ -18,16 +18,17 @@ It started as a translation from C of [Sundown][3].
 Installation
 ------------
 
-Blackfriday is compatible with modern Go releases in module mode.
+This repository is a fork of `russross/blackfriday`; use the fork's module
+path below. Blackfriday is compatible with modern Go releases in module mode.
 With Go installed:
 
-    go get github.com/russross/blackfriday/v2
+    go get github.com/hugmouse/blackfriday-fork/v2
 
 will resolve and add the package to the current development module,
 then build and install it. Alternatively, you can achieve the same
 if you import it in a package:
 
-    import "github.com/russross/blackfriday/v2"
+    import "github.com/hugmouse/blackfriday-fork/v2"
 
 and `go get` without parameters.
 
@@ -42,7 +43,7 @@ developed on its own branch: https://github.com/russross/blackfriday/tree/v2 and
 documentation is available at
 https://pkg.go.dev/github.com/russross/blackfriday/v2.
 
-It is `go get`-able in module mode at `github.com/russross/blackfriday/v2`.
+It is `go get`-able in module mode at `github.com/hugmouse/blackfriday-fork/v2`.
 
 Version 2 offers a number of improvements over v1:
 
@@ -96,7 +97,7 @@ Here's an example of simple usage of Blackfriday together with Bluemonday:
 ```go
 import (
     "github.com/microcosm-cc/bluemonday"
-    "github.com/russross/blackfriday/v2"
+    "github.com/hugmouse/blackfriday-fork/v2"
 )
 
 // ...

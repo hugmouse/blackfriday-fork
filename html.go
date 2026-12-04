@@ -18,6 +18,7 @@ package blackfriday
 import (
 	"bytes"
 	"fmt"
+	"html"
 	"io"
 	"regexp"
 	"strings"
@@ -110,6 +111,11 @@ type HTMLRenderer struct {
 
 	// Track heading IDs to prevent ID collision in a single generation.
 	headingIDs map[string]int
+	// headingIDFinal holds the already-uniquified ID assigned to a heading
+	// during writeTOC, including any configured prefix and suffix. It is
+	// keyed by node so the heading renderer emits exactly the ID the TOC
+	// links to.
+	headingIDFinal map[*Node]string
 
 	lastOutputLen int
 	disableTags   int
@@ -177,11 +183,10 @@ func skipUntilCharIgnoreQuotes(html []byte, start int, char byte) int {
 }
 
 func findHTMLTagPos(tag []byte, tagname string) (bool, int) {
-	i := 0
-	if i < len(tag) && tag[0] != '<' {
+	if len(tag) == 0 || tag[0] != '<' {
 		return false, -1
 	}
-	i++
+	i := 1
 	i = skipSpace(tag, i)
 
 	if i < len(tag) && tag[i] == '/' {
@@ -220,6 +225,9 @@ func skipSpace(tag []byte, i int) int {
 }
 
 func isRelativeLink(link []byte) (yes bool) {
+	if len(link) == 0 {
+		return false
+	}
 	// a tag begin with '#'
 	if link[0] == '#' {
 		return true
@@ -248,23 +256,27 @@ func isRelativeLink(link []byte) (yes bool) {
 	return false
 }
 
-func (r *HTMLRenderer) ensureUniqueHeadingID(id string) string {
-	for count, found := r.headingIDs[id]; found; count, found = r.headingIDs[id] {
+func uniqueHeadingID(id string, ids map[string]int) string {
+	for count, found := ids[id]; found; count, found = ids[id] {
 		tmp := fmt.Sprintf("%s-%d", id, count+1)
 
-		if _, tmpFound := r.headingIDs[tmp]; !tmpFound {
-			r.headingIDs[id] = count + 1
+		if _, tmpFound := ids[tmp]; !tmpFound {
+			ids[id] = count + 1
 			id = tmp
 		} else {
 			id = id + "-1"
 		}
 	}
 
-	if _, found := r.headingIDs[id]; !found {
-		r.headingIDs[id] = 0
+	if _, found := ids[id]; !found {
+		ids[id] = 0
 	}
 
 	return id
+}
+
+func (r *HTMLRenderer) ensureUniqueHeadingID(id string) string {
+	return uniqueHeadingID(id, r.headingIDs)
 }
 
 func (r *HTMLRenderer) addAbsPrefix(link []byte) []byte {
@@ -323,11 +335,11 @@ func appendLanguageAttr(attrs []string, info []byte) []string {
 	if len(info) == 0 {
 		return attrs
 	}
-	endOfLang := bytes.IndexAny(info, "\t ")
+	endOfLang := bytes.IndexAny(info, "\t \r\n")
 	if endOfLang < 0 {
 		endOfLang = len(info)
 	}
-	return append(attrs, fmt.Sprintf("class=\"language-%s\"", info[:endOfLang]))
+	return append(attrs, fmt.Sprintf("class=\"language-%s\"", html.EscapeString(string(info[:endOfLang]))))
 }
 
 func (r *HTMLRenderer) tag(w io.Writer, name []byte, attrs []string) {
@@ -341,18 +353,18 @@ func (r *HTMLRenderer) tag(w io.Writer, name []byte, attrs []string) {
 }
 
 func footnoteRef(prefix string, node *Node) []byte {
-	urlFrag := prefix + string(slugify(node.Destination))
+	urlFrag := html.EscapeString(prefix) + string(slugify(node.Destination))
 	anchor := fmt.Sprintf(`<a href="#fn:%s">%d</a>`, urlFrag, node.NoteID)
 	return []byte(fmt.Sprintf(`<sup class="footnote-ref" id="fnref:%s">%s</sup>`, urlFrag, anchor))
 }
 
 func footnoteItem(prefix string, slug []byte) []byte {
-	return []byte(fmt.Sprintf(`<li id="fn:%s%s">`, prefix, slug))
+	return []byte(fmt.Sprintf(`<li id="fn:%s%s">`, html.EscapeString(prefix), slug))
 }
 
 func footnoteReturnLink(prefix, returnLink string, slug []byte) []byte {
 	const format = ` <a class="footnote-return" href="#fnref:%s%s">%s</a>`
-	return []byte(fmt.Sprintf(format, prefix, slug, returnLink))
+	return []byte(fmt.Sprintf(format, html.EscapeString(prefix), slug, returnLink))
 }
 
 func itemOpenCR(node *Node) bool {
@@ -669,14 +681,17 @@ func (r *HTMLRenderer) RenderNode(w io.Writer, node *Node, entering bool) WalkSt
 				attrs = append(attrs, `class="title"`)
 			}
 			if node.HeadingID != "" {
-				id := r.ensureUniqueHeadingID(node.HeadingID)
-				if r.HeadingIDPrefix != "" {
-					id = r.HeadingIDPrefix + id
+				id, finalized := r.headingIDFinal[node]
+				if !finalized {
+					id = r.ensureUniqueHeadingID(node.HeadingID)
+					if r.HeadingIDPrefix != "" {
+						id = r.HeadingIDPrefix + id
+					}
+					if r.HeadingIDSuffix != "" {
+						id = id + r.HeadingIDSuffix
+					}
 				}
-				if r.HeadingIDSuffix != "" {
-					id = id + r.HeadingIDSuffix
-				}
-				attrs = append(attrs, fmt.Sprintf(`id="%s"`, id))
+				attrs = append(attrs, fmt.Sprintf(`id="%s"`, html.EscapeString(id)))
 			}
 			r.cr(w)
 			r.tag(w, openTag, attrs)
@@ -835,6 +850,7 @@ func (r *HTMLRenderer) RenderNode(w io.Writer, node *Node, entering bool) WalkSt
 
 // RenderHeader writes HTML document preamble and TOC if requested.
 func (r *HTMLRenderer) RenderHeader(w io.Writer, ast *Node) {
+	r.headingIDFinal = nil
 	r.writeDocumentHeader(w)
 	if r.Flags&TOC != 0 {
 		r.writeTOC(w, ast)
@@ -904,11 +920,41 @@ func (r *HTMLRenderer) writeTOC(w io.Writer, ast *Node) {
 	tocLevel := 0
 	headingCount := 0
 
+	// writeTOC runs before the heading renderer, so it must reserve exactly
+	// the IDs the renderer will emit. Use a separate map for this first pass:
+	// populating r.headingIDs here would make the renderer uniquify the same
+	// headings a second time.
+	tocIDs := make(map[string]int, len(r.headingIDs))
+	for id, count := range r.headingIDs {
+		tocIDs[id] = count
+	}
+	r.headingIDFinal = make(map[*Node]string)
+
 	ast.Walk(func(node *Node, entering bool) WalkStatus {
 		if node.Type == Heading && !node.HeadingData.IsTitleblock {
 			inHeading = entering
 			if entering {
-				node.HeadingID = fmt.Sprintf("toc_%d", headingCount)
+				if node.HeadingID == "" {
+					node.HeadingID = fmt.Sprintf("toc_%d", headingCount)
+					headingCount++
+				}
+
+				// Compute the final ID once and reuse it when the heading is
+				// rendered. This keeps duplicate custom/auto IDs unique and
+				// makes TOC hrefs match HeadingIDPrefix/HeadingIDSuffix.
+				id := uniqueHeadingID(node.HeadingID, tocIDs)
+				// Keep the AST's base ID unique as well. Prefix and suffix
+				// are renderer parameters, so they are only applied to the
+				// rendered ID below.
+				node.HeadingID = id
+				if r.HeadingIDPrefix != "" {
+					id = r.HeadingIDPrefix + id
+				}
+				if r.HeadingIDSuffix != "" {
+					id = id + r.HeadingIDSuffix
+				}
+				r.headingIDFinal[node] = id
+
 				if node.Level == tocLevel {
 					buf.WriteString("</li>\n\n<li>")
 				} else if node.Level < tocLevel {
@@ -924,8 +970,7 @@ func (r *HTMLRenderer) writeTOC(w io.Writer, ast *Node) {
 					}
 				}
 
-				fmt.Fprintf(&buf, `<a href="#toc_%d">`, headingCount)
-				headingCount++
+				fmt.Fprintf(&buf, `<a href="#%s">`, html.EscapeString(id))
 			} else {
 				buf.WriteString("</a>")
 			}

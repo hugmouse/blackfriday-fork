@@ -1,1 +1,1 @@
-module github.com/russross/blackfriday/v2
+module github.com/hugmouse/blackfriday-fork/v2

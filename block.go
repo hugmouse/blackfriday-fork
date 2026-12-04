@@ -296,10 +296,10 @@ func (p *Markdown) titleBlock(data []byte, doRender bool) int {
 		return 0
 	}
 	splitData := bytes.Split(data, []byte("\n"))
-	var i int
+	i := len(splitData)
 	for idx, b := range splitData {
 		if !bytes.HasPrefix(b, []byte("%")) {
-			i = idx // - 1
+			i = idx
 			break
 		}
 	}
@@ -541,12 +541,12 @@ func (*Markdown) isHRule(data []byte) bool {
 	i := 0
 
 	// skip up to three spaces
-	for i < 3 && data[i] == ' ' {
+	for i < 3 && i < len(data) && data[i] == ' ' {
 		i++
 	}
 
 	// look at the hrule char
-	if data[i] != '*' && data[i] != '-' && data[i] != '_' {
+	if i >= len(data) || (data[i] != '*' && data[i] != '-' && data[i] != '_') {
 		return false
 	}
 	c := data[i]
@@ -808,7 +808,11 @@ func (p *Markdown) tableHeader(data []byte) (size int, columns []CellAlignFlags)
 	if data[0] == '|' {
 		colCount--
 	}
-	if i > 2 && data[i-1] == '|' && !isBackslashEscaped(data, i-1) {
+	lastPipe := i - 1
+	for lastPipe > 1 && (data[lastPipe] == ' ' || data[lastPipe] == '\t') {
+		lastPipe--
+	}
+	if lastPipe > 1 && data[lastPipe] == '|' && !isBackslashEscaped(data, lastPipe) {
 		colCount--
 	}
 
@@ -1205,12 +1209,15 @@ func finalizeList(block *Node) {
 // Parse a single list item.
 // Assumes initial prefix is already removed if this is a sublist.
 func (p *Markdown) listItem(data []byte, flags *ListType) int {
+	if len(data) == 0 {
+		return 0
+	}
 	// keep track of the indentation of the first line
 	itemIndent := 0
 	if data[0] == '\t' {
 		itemIndent += 4
 	} else {
-		for itemIndent < 3 && data[itemIndent] == ' ' {
+		for itemIndent < 3 && itemIndent < len(data) && data[itemIndent] == ' ' {
 			itemIndent++
 		}
 	}
@@ -1260,6 +1267,11 @@ func (p *Markdown) listItem(data []byte, flags *ListType) int {
 	containsBlankLine := false
 	sublist := 0
 	codeBlockMarker := ""
+	if p.extensions&FencedCode != 0 && raw.Len() > 0 {
+		// Detect a fenced code block starting on the first line of the list item.
+		var info string
+		_, codeBlockMarker = isFenceLine(raw.Bytes(), &info, "")
+	}
 
 gatherlines:
 	for line < len(data) {
@@ -1296,7 +1308,15 @@ gatherlines:
 		if p.extensions&FencedCode != 0 {
 			// determine if in or out of codeblock
 			// if in codeblock, ignore normal list processing
-			_, marker := isFenceLine(chunk, nil, codeBlockMarker)
+			// An opening fence may name a language. A closing fence may not,
+			// so a line like ```go inside the block stays part of the code.
+			var marker string
+			if codeBlockMarker == "" {
+				var info string
+				_, marker = isFenceLine(chunk, &info, "")
+			} else {
+				_, marker = isFenceLine(chunk, nil, codeBlockMarker)
+			}
 			if marker != "" {
 				if codeBlockMarker == "" {
 					// start of codeblock
@@ -1366,7 +1386,7 @@ gatherlines:
 				for next < len(data)-1 && data[next] == '\n' {
 					next++
 				}
-				if i < len(data)-1 && data[i] != ':' && data[next] != ':' {
+				if i < len(data)-1 && data[i] != ':' && (next >= len(data) || data[next] != ':') {
 					*flags |= ListItemEndOfList
 				}
 			} else {
@@ -1432,7 +1452,7 @@ func (p *Markdown) renderParagraph(data []byte) {
 
 	// trim leading spaces
 	beg := 0
-	for data[beg] == ' ' {
+	for beg < len(data) && data[beg] == ' ' {
 		beg++
 	}
 
@@ -1479,7 +1499,8 @@ func (p *Markdown) paragraph(data []byte) int {
 			// did this blank line followed by a definition list item?
 			if p.extensions&DefinitionLists != 0 {
 				if i < len(data)-1 && data[i+1] == ':' {
-					return p.list(data[prev:], ListTypeDefinition)
+					p.renderParagraph(data[:prev])
+					return prev + p.list(data[prev:], ListTypeDefinition)
 				}
 			}
 
@@ -1545,8 +1566,8 @@ func (p *Markdown) paragraph(data []byte) int {
 		// if there's a definition list item, prev line is a definition term
 		if p.extensions&DefinitionLists != 0 {
 			if p.dliPrefix(current) != 0 {
-				ret := p.list(data[prev:], ListTypeDefinition)
-				return ret
+				p.renderParagraph(data[:prev])
+				return prev + p.list(data[prev:], ListTypeDefinition)
 			}
 		}
 
